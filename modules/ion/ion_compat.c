@@ -297,16 +297,24 @@ static struct ion_handle *ion_handle_create(struct dma_buf *dmabuf)
 	return h;
 }
 
-static struct ion_handle *ion_handle_get(int id)
+/*
+ * Return a referenced dma_buf, not the handle itself.  Another thread can
+ * remove and free the handle through ION_IOC_FREE after the lock is dropped,
+ * so returning the handle pointer would leave a use-after-free window.
+ */
+static struct dma_buf *ion_handle_get(int id)
 {
 	struct ion_handle *h;
+	struct dma_buf *dmabuf = NULL;
 
 	mutex_lock(&ion_lock);
 	h = idr_find(&ion_idr, id);
-	if (h)
-		get_dma_buf(h->dmabuf);
+	if (h) {
+		dmabuf = h->dmabuf;
+		get_dma_buf(dmabuf);
+	}
 	mutex_unlock(&ion_lock);
-	return h;
+	return dmabuf;
 }
 
 static void ion_handle_put(struct ion_handle *h)
@@ -383,22 +391,22 @@ static long ion_ioctl_free(unsigned long arg)
 static long ion_ioctl_map(unsigned long arg)
 {
 	struct ion_fd_data data;
-	struct ion_handle *h;
+	struct dma_buf *dmabuf;
 	long ret = 0;
 
 	if (copy_from_user(&data, (void __user *)arg, sizeof(data)))
 		return -EFAULT;
 
-	h = ion_handle_get(data.handle);
-	if (!h)
+	dmabuf = ion_handle_get(data.handle);
+	if (!dmabuf)
 		return -EINVAL;
 
-	data.fd = dma_buf_fd(h->dmabuf, O_CLOEXEC);
+	data.fd = dma_buf_fd(dmabuf, O_CLOEXEC);
 	if (data.fd < 0) {
 		ret = data.fd;
 		data.fd = -1;
+		dma_buf_put(dmabuf);
 	}
-	ion_handle_put(h);
 	if (copy_to_user((void __user *)arg, &data, sizeof(data)))
 		return -EFAULT;
 	return ret;
